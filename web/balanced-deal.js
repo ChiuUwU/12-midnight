@@ -11,26 +11,19 @@
   const TEMPERATURE = 3;
   const FOLLOW_NEIGHBOR_GOD_SHORTFALL_WEIGHT = 2;
   const FOLLOW_NEIGHBOR_GOD_EXCESS_WEIGHT = 3;
-  const TREASURE_MASTER_MEDIAN_PENALTY_WEIGHT = 0.45;
-  const TREASURE_MASTER_WOLF_TOLERANCE_RATIO = 0.08;
-  const TREASURE_MASTER_WOLF_SEVERE_RATIO = 0.16;
-  const TREASURE_MASTER_WOLF_DEFICIT_WEIGHT = 1.5;
-  const TREASURE_MASTER_WOLF_SEVERE_DEFICIT_WEIGHT = 4;
   const KEY_ROLE_PAIRS = {
     masquerade: ["dancer", "mask"],
     realm_of_trickery: ["magician", "trickster"],
     dawn_voyage: ["siren", "captain"]
   };
+  const SEER_TARGET_BOARDS = new Set([
+    "pre_witch_hunter_idiot_mixed", "masquerade", "realm_of_trickery", "dawn_voyage",
+    "wolf_king_guard", "follow_neighbor", "dark_destruction_2"
+  ]);
+  const SPIRIT_MEDIUM_TARGET_BOARDS = new Set(["treasure_master", "mechanical_wolf_spirit_medium"]);
 
   function average(values) {
     return values.length ? values.reduce((sum, value) => sum + value, 0) / values.length : 0;
-  }
-
-  function median(values) {
-    if (!values.length) return 0;
-    const sorted = values.slice().sort((left, right) => left - right);
-    const middle = Math.floor(sorted.length / 2);
-    return sorted.length % 2 ? sorted[middle] : (sorted[middle - 1] + sorted[middle]) / 2;
   }
 
   function shuffle(values, randomInt) {
@@ -43,28 +36,25 @@
   }
 
   function createSkillProfile(randomInt) {
-    const dropOptions = [0, 4, 7, 11, 16, 22];
-    let cumulative;
-    do {
-      cumulative = [0];
-      for (let layer = 1; layer < 6; layer += 1) {
-        cumulative.push(cumulative[cumulative.length - 1] + dropOptions[randomInt(dropOptions.length)]);
-      }
-    } while (cumulative[cumulative.length - 1] < 20);
-    const maximum = cumulative[cumulative.length - 1];
-    const levels = cumulative.map((value) => Math.round(100 - value / maximum * 72));
-    const layers = [[6, 7], [5, 8], [4, 9], [3, 10], [2, 11], [1, 12]];
+    const layers = [[5, 6, 7, 8], [3, 4, 9, 10], [1, 2, 11, 12]];
+    const levels = [80, 60, 40];
     const skills = Array(PLAYER_COUNT).fill(0);
-    layers.forEach((seats, layer) => seats.forEach((seat) => {
-      skills[seat - 1] = Math.max(0, Math.min(100, levels[layer] + randomInt(7) - 3));
-    }));
+    layers.forEach((seats, layer) => {
+      const values = shuffle([-3, -1, 1, 3], randomInt);
+      const level = levels[layer] + randomInt(7) - 3;
+      seats.forEach((seat, index) => { skills[seat - 1] = level + values[index]; });
+    });
     return skills;
   }
 
-  function createWolfTarget(randomInt) {
+  function createWolfTarget(boardId, randomInt) {
+    if (!SEER_TARGET_BOARDS.has(boardId) && !SPIRIT_MEDIUM_TARGET_BOARDS.has(boardId)) {
+      throw new Error(`版型 ${boardId} 未配置狼人强弱目标`);
+    }
+    const spiritMediumBoard = SPIRIT_MEDIUM_TARGET_BOARDS.has(boardId);
     const roll = randomInt(100);
-    if (roll < 25) return { type: "WEAK", value: -(randomInt(8) + 3) };
-    if (roll < 65) return { type: "EVEN", value: randomInt(7) - 3 };
+    if (roll < (spiritMediumBoard ? 30 : 35)) return { type: "WEAK", value: -(randomInt(8) + 3) };
+    if (roll < (spiritMediumBoard ? 75 : 80)) return { type: "EVEN", value: randomInt(7) - 3 };
     if (roll < 95) return { type: "SLIGHTLY_STRONG", value: randomInt(8) + 3 };
     return { type: "STRONG", value: randomInt(7) + 10 };
   }
@@ -83,25 +73,6 @@
       ? treasure.abilityState.treasureCards
       : [];
     return cards.find((roleId) => !["wolf", "villager"].includes(roleId)) || "";
-  }
-
-  function getTreasureMasterStrengthStats(assignments, skills) {
-    const treasure = assignments.find((assignment) => assignment.roleId === "treasure_master");
-    if (!treasure) return null;
-    const treasureSkill = skills[treasure.seat - 1];
-    const otherWolfSkills = assignments
-      .filter((assignment) => assignment.camp === "WOLF" && assignment.seat !== treasure.seat)
-      .map((assignment) => skills[assignment.seat - 1]);
-    const skillMedian = median(skills);
-    const skillSpan = Math.max(...skills) - Math.min(...skills);
-    const otherWolfAverage = average(otherWolfSkills);
-    return {
-      treasureSkill,
-      otherWolfAverage,
-      skillMedian,
-      skillSpan,
-      wolfDeficit: Math.max(0, otherWolfAverage - treasureSkill)
-    };
   }
 
   function normalizeHistory(history) {
@@ -153,7 +124,7 @@
     return {
       boardId,
       skills,
-      wolfTarget: createWolfTarget(randomInt),
+      wolfTarget: createWolfTarget(boardId, randomInt),
       keyRoleMode,
       referenceWolves,
       pairOppositeCounts,
@@ -227,7 +198,6 @@
     }
 
     let specialPenalty = 0;
-    let treasureRolePenalty = 0;
     if (boardId === "treasure_master") {
       const treasureGod = getTreasureGod(assignments);
       const recentTreasure = history.filter((game) => game.boardId === "treasure_master").slice(-4);
@@ -235,18 +205,6 @@
       specialPenalty += recentCount * 3;
       if (recentTreasure.length && recentTreasure[recentTreasure.length - 1].treasureGodId === treasureGod) specialPenalty += 10;
       if (recentCount >= 3) specialPenalty += 8;
-
-      const treasureStrength = getTreasureMasterStrengthStats(assignments, context.skills);
-      if (treasureStrength) {
-        const medianDeficit = Math.max(0, treasureStrength.skillMedian - treasureStrength.treasureSkill);
-        const tolerance = treasureStrength.skillSpan * TREASURE_MASTER_WOLF_TOLERANCE_RATIO;
-        const severeThreshold = treasureStrength.skillSpan * TREASURE_MASTER_WOLF_SEVERE_RATIO;
-        const toleratedWolfDeficit = Math.max(0, treasureStrength.wolfDeficit - tolerance);
-        const severeWolfDeficit = Math.max(0, treasureStrength.wolfDeficit - severeThreshold);
-        treasureRolePenalty += TREASURE_MASTER_MEDIAN_PENALTY_WEIGHT * medianDeficit;
-        treasureRolePenalty += TREASURE_MASTER_WOLF_DEFICIT_WEIGHT * toleratedWolfDeficit;
-        treasureRolePenalty += TREASURE_MASTER_WOLF_SEVERE_DEFICIT_WEIGHT * severeWolfDeficit;
-      }
     }
 
     const followNeighborStats = boardId === "follow_neighbor" ? getFollowNeighborStats(assignments) : null;
@@ -256,8 +214,8 @@
       : 0;
 
     return {
-      totalPenalty: historyPenalty + strengthPenalty + layoutPenalty + pairDriftPenalty + keyRolePenalty + specialPenalty + treasureRolePenalty + adjacentGodPenalty,
-      components: { historyPenalty, strengthPenalty, layoutPenalty, pairDriftPenalty, keyRolePenalty, specialPenalty, treasureRolePenalty, adjacentGodPenalty },
+      totalPenalty: historyPenalty + strengthPenalty + layoutPenalty + pairDriftPenalty + keyRolePenalty + specialPenalty + adjacentGodPenalty,
+      components: { historyPenalty, strengthPenalty, layoutPenalty, pairDriftPenalty, keyRolePenalty, specialPenalty, adjacentGodPenalty },
       followNeighbor: followNeighborStats,
       averages: { wolf: wolfAverage, good: goodAverage, god: godAverage }
     };
@@ -326,12 +284,7 @@
       HISTORY_LIMIT,
       DEFAULT_CANDIDATE_COUNT,
       TEMPERATURE,
-      FOLLOW_NEIGHBOR_GOD_SHORTFALL_WEIGHT,
-      TREASURE_MASTER_MEDIAN_PENALTY_WEIGHT,
-      TREASURE_MASTER_WOLF_TOLERANCE_RATIO,
-      TREASURE_MASTER_WOLF_SEVERE_RATIO,
-      TREASURE_MASTER_WOLF_DEFICIT_WEIGHT,
-      TREASURE_MASTER_WOLF_SEVERE_DEFICIT_WEIGHT
+      FOLLOW_NEIGHBOR_GOD_SHORTFALL_WEIGHT
     }
   };
 });

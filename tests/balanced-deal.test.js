@@ -79,12 +79,38 @@ test("balance metadata records hidden strength and target inputs", () => {
   const result = deal("realm_of_trickery");
   assert.equal(result.meta.skillProfile.length, 12);
   assert.ok(result.meta.skillProfile.every((value) => value >= 0 && value <= 100));
+  const tiers = [[5, 6, 7, 8], [3, 4, 9, 10], [1, 2, 11, 12]]
+    .map((seats) => seats.map((seat) => result.meta.skillProfile[seat - 1]));
+  assert.ok(Math.min(...tiers[0]) > Math.max(...tiers[1]));
+  assert.ok(Math.min(...tiers[1]) > Math.max(...tiers[2]));
+  assert.ok(tiers.every((values) => new Set(values).size === 4));
   assert.ok(["WEAK", "EVEN", "SLIGHTLY_STRONG", "STRONG"].includes(result.meta.wolfTarget.type));
   assert.ok(["STANDARD", "RELAXED", "FREE"].includes(result.meta.keyRoleMode));
   assert.ok(result.meta.components.keyRolePenalty >= 0);
 });
 
-test("treasure master applies the hidden median and other-three-wolves soft constraint", () => {
+test("wolf strength target odds follow each board group", () => {
+  const targetTypes = ["WEAK", "EVEN", "SLIGHTLY_STRONG", "STRONG"];
+  BOARDS.forEach((board) => {
+    const expected = ["treasure_master", "mechanical_wolf_spirit_medium"].includes(board.id)
+      ? [30, 45, 20, 5] : [35, 45, 15, 5];
+    const counts = Object.fromEntries(targetTypes.map((type) => [type, 0]));
+    for (let roll = 0; roll < 100; roll += 1) {
+      let hundredCalls = 0;
+      const result = createBalancedDeal({
+        boardId: board.id,
+        history: [],
+        candidateCount: 1,
+        randomInt: (maximum) => maximum === 100 ? (hundredCalls++ === 0 ? 0 : roll) : 0,
+        createCandidate: () => dealBoard(board.id, seats)
+      });
+      counts[result.meta.wolfTarget.type] += 1;
+    }
+    assert.deepEqual(targetTypes.map((type) => counts[type]), expected, board.id);
+  });
+});
+
+test("treasure master identity does not receive a personal strength penalty", () => {
   const assignments = [
     { seat: 1, roleId: "treasure_master", camp: "WOLF" },
     { seat: 2, roleId: "wolf_king", camp: "WOLF" },
@@ -105,9 +131,13 @@ test("treasure master applies the hidden median and other-three-wolves soft cons
     targetWolfWolfRate: 0,
     keyRoleMode: { coefficient: 0, threshold: 0 }
   };
-  const score = scoreCandidate(assignments, "treasure_master", [], context);
-  // T=20, M=60, W=(30+40+50)/3=40, S=80: 0.45*40 + 1.5*(20-6.4) + 4*(20-12.8).
-  assert.ok(Math.abs(score.components.treasureRolePenalty - 67.2) < 0.000001);
+  const swapped = assignments.map((assignment) => ({ ...assignment }));
+  swapped[0].roleId = "wolf_king";
+  swapped[1].roleId = "treasure_master";
+  const originalScore = scoreCandidate(assignments, "treasure_master", [], context);
+  const swappedScore = scoreCandidate(swapped, "treasure_master", [], context);
+  assert.equal(originalScore.totalPenalty, swappedScore.totalPenalty);
+  assert.ok(!Object.hasOwn(originalScore.components, "treasureRolePenalty"));
 });
 
 test("Follow Neighbor keeps every wolf layout legal and scores unique adjacent gods", () => {
